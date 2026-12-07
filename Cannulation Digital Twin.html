@@ -1,0 +1,125 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Cannulation Digital Twin</title>
+<style>
+:root{--bg:#eef1f4;--fg:#18222d;--mut:#5d6b7a;--card:#fff;--ac:#0b7a6c;--bd:#d3dae1;--bad:#c62f3d;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#10161c;--fg:#e4eaf0;--mut:#93a0ad;--card:#18212a;--ac:#38c7b2;--bd:#2a3541;--bad:#ff6b78}}
+:root[data-theme="dark"]{--bg:#10161c;--fg:#e4eaf0;--mut:#93a0ad;--card:#18212a;--ac:#38c7b2;--bd:#2a3541;--bad:#ff6b78}
+*{box-sizing:border-box}
+html,body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.4 system-ui,-apple-system,"Segoe UI",sans-serif}
+#v{height:50vh;min-height:280px;touch-action:none;position:relative}
+#v canvas{width:100%;height:100%;display:block}
+#hud{position:absolute;left:10px;top:8px;right:10px;pointer-events:none}
+#stage{font-weight:650;font-size:17px}
+#info{color:var(--mut);font-size:13px;margin-top:2px}
+#clr.bad{color:var(--bad);font-weight:650}
+main{padding:10px 14px 24px;max-width:720px;margin:auto}
+.bar{display:flex;gap:8px;margin-bottom:12px;flex-wrap:wrap}
+button{font:inherit;padding:9px 16px;border-radius:8px;border:1px solid var(--bd);background:var(--card);color:var(--fg)}
+button.p{background:var(--ac);color:#fff;border-color:var(--ac);font-weight:600}
+.row{display:grid;grid-template-columns:104px 1fr 62px;align-items:center;gap:8px;padding:5px 0;border-bottom:1px solid var(--bd)}
+.row span:last-child{text-align:right;color:var(--mut);font-variant-numeric:tabular-nums}
+input[type=range]{width:100%;accent-color:var(--ac)}
+small{color:var(--mut);display:block;margin-top:10px}
+</style></head><body>
+<div id="v"><div id="hud"><div id="stage">Ready</div><div id="info">Flash: <b id="fl">no</b> · Probe clearance: <span id="clr">–</span></div></div></div>
+<main>
+<div class="bar"><button class="p" id="play">Play sequence</button><button id="reset">Reset</button><button id="spd">Speed 1×</button></div>
+<div id="ctl"></div>
+<small>Drag the view to orbit. Sliders jog each axis by hand; the sequence drives all six. Units are mm and degrees. Pitch pivots about the needle tip in this model, so the shaft crosses the skin at shallow angles; a real build needs a remote centre at the entry point.</small>
+</main>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+const AX=[["X2 along arm",-40,80,0.1],["Y2 height",20,70,0.1],["Z2 lateral",-20,20,0.1],["Pitch θ",0,35,0.1],["Needle retract",0,40,0.1],["Catheter slide",0,30,0.1]];
+const S=[-14.65,50.57,0,25,0,0];
+const KEYS=[
+["1 Approach to skin",1.6,[8,40,0,25,0,0]],
+["2 Puncture to vein lumen",1.6,[20.87,34,0,25,0,0]],
+["3 Flatten pitch",1.2,[20.87,34,0,5,0,0]],
+["4 Advance 3 mm",1,[23.9,33.7,0,5,0,0]],
+["5 Thread catheter",1.8,[23.9,33.7,0,5,0,18]],
+["6 Retract needle",1.5,[23.9,33.7,0,5,28,18]]];
+let P=S.slice(),t=0,playing=false,spd=1;
+const ctl=document.getElementById("ctl"),sl=[],vl=[];
+AX.forEach((a,i)=>{const r=document.createElement("div");r.className="row";
+r.innerHTML=`<span>${a[0]}</span><input type="range" min="${a[1]}" max="${a[2]}" step="${a[3]}"><span></span>`;
+ctl.appendChild(r);const s=r.querySelector("input");sl.push(s);vl.push(r.lastChild);
+s.oninput=()=>{playing=false;pb.textContent="Play sequence";P[i]=+s.value;upd()}});
+const pb=document.getElementById("play");
+const v=document.getElementById("v");
+const R=new THREE.WebGLRenderer({antialias:true,alpha:true});R.setPixelRatio(Math.min(devicePixelRatio,2));v.appendChild(R.domElement);
+const sc=new THREE.Scene(),cam=new THREE.PerspectiveCamera(40,1,1,2000);
+sc.add(new THREE.HemisphereLight(0xffffff,0x556677,0.9));
+const dl=new THREE.DirectionalLight(0xffffff,0.8);dl.position.set(80,200,150);sc.add(dl);
+const M=(c,o)=>new THREE.MeshStandardMaterial(Object.assign({color:c,roughness:.5,metalness:.2},o||{}));
+function box(w,h,d,m,x,y,z,par){const b=new THREE.Mesh(new THREE.BoxGeometry(w,h,d),m);b.position.set(x,y,z);(par||sc).add(b);return b}
+function cyl(r,l,m,par){const g=new THREE.CylinderGeometry(r,r,l,24);g.rotateZ(Math.PI/2);const c=new THREE.Mesh(g,m);(par||sc).add(c);return c}
+// forearm phantom, vein, trough
+const arm=cyl(40,350,M(0xe0b090,{transparent:true,opacity:.5,roughness:.8}));arm.position.set(100,0,0);
+const vein=cyl(1.6,350,M(0xb02a4a));vein.position.set(100,34,0);
+box(350,6,120,M(0x7d8a97),100,-46,0);
+// gantry frame
+const fr=M(0x5b6773);
+[-60,60].forEach(z=>{box(330,6,6,fr,100,140,z);box(6,140,6,fr,-60,70,z);box(6,140,6,fr,260,70,z)});
+box(6,6,126,fr,-60,140,0);box(6,6,126,fr,260,140,0);
+// probe (60x18 face) with gel pad, x 20..80
+const pr=new THREE.Group();pr.position.set(50,0,0);sc.add(pr);
+box(60,40,18,M(0x2b3440),0,70,0,pr);box(60,2,18,M(0x7fe0d0),0,51,0,pr);
+box(60,10,18,M(0x9ae8ff,{transparent:true,opacity:.45}),0,45,0,pr);
+box(8,50,8,fr,0,115,0,pr);
+const PB=new THREE.Box3(new THREE.Vector3(20,50,-9),new THREE.Vector3(80,90,9));
+// cannula assembly pivoting at tip
+const G=new THREE.Group();sc.add(G);
+const nd=cyl(.7,40,M(0xd5dbe1,{metalness:.8}),G);
+const cth=cyl(1,30,M(0x35a8ff,{transparent:true,opacity:.8}),G);
+const hA=box(8,6,6,M(0x8d99a6),0,0,0,G),hB=box(10,9,12,M(0xff9f1c),0,0,0,G);
+const rail=box(70,2,26,M(0x6b7783),-45,5,0,G);
+const arrow=box(2,2,2,M(0x000000),0,0,0,G);arrow.visible=false;
+function upd(){
+ const[x,y,z,th,r,c]=P;
+ G.position.set(x,y,z);G.rotation.z=-th*Math.PI/180;
+ nd.position.x=-20-r;hA.position.x=-44-r;
+ cth.position.x=-3+c-15;hB.position.x=-3+c-35;
+ rail.position.x=-45;rail.position.y=hA.position.y+7;
+ sl.forEach((s,i)=>{s.value=P[i];vl[i].textContent=P[i].toFixed(1)});
+ // clearance: sample needle, hubs, rail against probe box
+ G.updateMatrixWorld(true);let m=1e9;
+ for(let lx=-90;lx<=0;lx+=5)for(const ly of[0,7])for(const lz of[-13,0,13]){
+  const w=G.localToWorld(new THREE.Vector3(lx,ly,lz));m=Math.min(m,PB.distanceToPoint(w))}
+ const e=document.getElementById("clr");e.textContent=m.toFixed(1)+" mm"+(m<3?" – collision risk":"");e.className=m<3?"bad":"";
+ const lum=y<=35&&y>=32.4&&Math.abs(z)<1&&x>12;
+ document.getElementById("fl").textContent=lum?"yes (in lumen)":"no";
+}
+function pose(tm){
+ let a=S,acc=0;
+ for(let i=0;i<KEYS.length;i++){
+  const d=KEYS[i][1];
+  if(tm<=acc+d||i==KEYS.length-1){
+   const u=Math.min(1,Math.max(0,(tm-acc)/d)),e=u*u*(3-2*u),b=KEYS[i][2];
+   P=a.map((q,j)=>q+(b[j]-q)*e);
+   document.getElementById("stage").textContent=KEYS[i][0];
+   return tm>=acc+d&&i==KEYS.length-1}
+  acc+=d;a=KEYS[i][2]}
+}
+const T=KEYS.reduce((s,k)=>s+k[1],0);
+pb.onclick=()=>{if(playing){playing=false;pb.textContent="Play sequence";return}
+ if(t>=T)t=0;playing=true;pb.textContent="Pause"};
+document.getElementById("reset").onclick=()=>{playing=false;t=0;P=S.slice();pb.textContent="Play sequence";document.getElementById("stage").textContent="Ready";upd()};
+document.getElementById("spd").onclick=e=>{spd=spd==1?2:spd==2?.5:1;e.target.textContent="Speed "+spd+"×"};
+// orbit
+let az=-.55,el=.38,dist=330,drag=null;
+v.addEventListener("pointerdown",e=>{drag=[e.clientX,e.clientY];v.setPointerCapture(e.pointerId)});
+v.addEventListener("pointerup",()=>drag=null);
+v.addEventListener("pointermove",e=>{if(!drag)return;az-=(e.clientX-drag[0])*.008;el=Math.max(-.2,Math.min(1.4,el+(e.clientY-drag[1])*.006));drag=[e.clientX,e.clientY]});
+v.addEventListener("wheel",e=>{e.preventDefault();dist=Math.max(120,Math.min(600,dist+e.deltaY*.3))},{passive:false});
+function size(){const w=v.clientWidth,h=v.clientHeight;R.setSize(w,h);cam.aspect=w/h;cam.updateProjectionMatrix()}
+addEventListener("resize",size);size();
+let last=performance.now();
+function loop(n){
+ const dt=(n-last)/1000;last=n;
+ if(playing){t+=dt*spd;const done=pose(t);upd();if(done){playing=false;pb.textContent="Play sequence"}}
+ cam.position.set(60+dist*Math.cos(el)*Math.sin(az),50+dist*Math.sin(el),dist*Math.cos(el)*Math.cos(az));
+ cam.lookAt(60,40,0);R.render(sc,cam);requestAnimationFrame(loop)}
+upd();requestAnimationFrame(loop);
+</script></body></html>
